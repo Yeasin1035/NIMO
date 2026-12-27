@@ -2618,8 +2618,8 @@ void drawClockPage() {
   display.print(ampm);
 
   display.setFont(&FreeSansBold18pt7b);
-  char timeStr[6];
-  sprintf(timeStr, "%02d:%02d", h12, t.tm_min);
+   char timeStr[6];
+  snprintf(timeStr, sizeof(timeStr), "%02d:%02d", h12, t.tm_min);
   int16_t x1, y1; uint16_t w, h;
   display.getTextBounds(timeStr, 0, 0, &x1, &y1, &w, &h);
   display.setCursor((SCREEN_WIDTH - w) / 2, 42);
