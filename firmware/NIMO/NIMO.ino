@@ -1113,12 +1113,20 @@ bool nimoOtaFetchManifest() {
   }
 
   int code = http.GET();
+
   if (code != HTTP_CODE_OK) {
+    Serial.printf("[OTA] Manifest HTTP error: %d\n", code);
+    Serial.printf("[OTA] Error details: %s\n",
+                  HTTPClient::errorToString(code).c_str());
+
+    char errorStatus[64];
+    snprintf(errorStatus, sizeof(errorStatus),
+             "Manifest HTTP error: %d", code);
+    nimoOtaSetStatus(errorStatus);
+
     http.end();
-    nimoOtaSetStatus("Manifest request failed");
     return false;
   }
-
   int contentLength = http.getSize();
   if (contentLength <= 0 || contentLength > 4096) {
     http.end();
