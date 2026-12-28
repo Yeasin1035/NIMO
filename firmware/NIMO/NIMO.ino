@@ -451,7 +451,7 @@ Preferences avatarPrefs;
 // NIMO OTA UPDATE CONFIGURATION
 // ==================================================
 // Increment this value for every published firmware release.
-#define NIMO_FIRMWARE_VERSION "1.0.0"
+#define NIMO_FIRMWARE_VERSION "1.0.1"
 
 const char* NIMO_OTA_MANIFEST_URL =
   "https://raw.githubusercontent.com/Yeasin1035/NIMO/main/firmware/manifest.json";
