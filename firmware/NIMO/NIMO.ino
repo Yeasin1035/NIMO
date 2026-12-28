@@ -2643,7 +2643,7 @@ void drawClockPage() {
   display.getTextBounds(dateStr, 0, 0, &x1, &y1, &w, &h);
   display.setCursor((SCREEN_WIDTH - w) / 2, 60);
   display.print(dateStr);
-
+}
 void drawClockSetPage() {
   display.setTextColor(SSD1306_WHITE);
   display.setFont(NULL);
