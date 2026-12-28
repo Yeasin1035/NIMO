@@ -2617,9 +2617,10 @@ void drawClockPage() {
   display.setCursor(114, 0);
   display.print(ampm);
 
-  display.setFont(&FreeSansBold18pt7b);
+    display.setFont(&FreeSansBold18pt7b);
   int safeHour = (h12 >= 1 && h12 <= 12) ? h12 : 12;
   int safeMinute = (t.tm_min >= 0 && t.tm_min <= 59) ? t.tm_min : 0;
+
   char timeStr[6] = {
     char('0' + (safeHour / 10)),
     char('0' + (safeHour % 10)),
@@ -2629,13 +2630,19 @@ void drawClockPage() {
     '\0'
   };
 
+  int16_t x1, y1;
+  uint16_t w, h;
+
+  display.getTextBounds(timeStr, 0, 0, &x1, &y1, &w, &h);
+  display.setCursor((SCREEN_WIDTH - w) / 2, 42);
+  display.print(timeStr);
+
   display.setFont(&FreeSans9pt7b);
   char dateStr[20];
-  strftime(dateStr, 20, "%a, %b %d", &t);
+  strftime(dateStr, sizeof(dateStr), "%a, %b %d", &t);
   display.getTextBounds(dateStr, 0, 0, &x1, &y1, &w, &h);
   display.setCursor((SCREEN_WIDTH - w) / 2, 60);
   display.print(dateStr);
-}
 
 void drawClockSetPage() {
   display.setTextColor(SSD1306_WHITE);
