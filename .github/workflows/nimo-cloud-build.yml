@@ -121,19 +121,20 @@ jobs:
           if [[ -n "$RELEASE_VERSION" ]]; then
             RELEASE_URL="https://github.com/Yeasin1035/NIMO/releases/download/v${RELEASE_VERSION}/NIMO-firmware.bin"
 
-            jq -n \
-              --arg version "$RELEASE_VERSION" \
-              --arg firmware_url "$RELEASE_URL" \
-              --arg sha256 "$HASH" \
-              --arg release_notes "NIMO firmware ${RELEASE_VERSION}." \
-              '{
-                version: $version,
-                firmware_url: $firmware_url,
-                sha256: $sha256,
-                release_notes: $release_notes
-              }' > artifacts/manifest.json
-          fi
+                      jq -n \
+            --arg version "$RELEASE_VERSION" \
+            --arg firmware_url "$RELEASE_URL" \
+            --arg sha256 "$HASH" \
+            --arg release_notes "NIMO firmware ${RELEASE_VERSION}." \
+            '{
+              version: $version,
+              firmware_url: $firmware_url,
+              sha256: $sha256,
+              release_notes: $release_notes
+            }' > artifacts/manifest.json
 
+          cp artifacts/manifest.json firmware/manifest.json
+          fi
       # Publish the binary first. The OTA manifest must never point
       # to a release asset that has not been uploaded successfully.
       - name: Create GitHub Release
