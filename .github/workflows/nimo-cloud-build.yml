@@ -29,10 +29,29 @@ jobs:
         with:
           token: ${{ github.token }}
 
+      - name: Validate release version
+        if: ${{ inputs.release_version != '' }}
+        env:
+          RELEASE_VERSION: ${{ inputs.release_version }}
+        run: |
+          set -euo pipefail
+
+          if [[ ! "$RELEASE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Version must use x.y.z format."
+            exit 1
+          fi
+
+          if ! grep -Fq "#define NIMO_FIRMWARE_VERSION \"$RELEASE_VERSION\"" firmware/NIMO/NIMO.ino; then
+            echo "::error::Firmware source version does not match release version $RELEASE_VERSION."
+            exit 1
+          fi
+
+          echo "Release version verified: $RELEASE_VERSION"
+
       - name: Set up Arduino CLI
         uses: arduino/setup-arduino-cli@v2
 
-      - name: Install ESP32 Arduino Core
+      - name: Install ESP32 Arduino Core 2.0.17
         run: |
           arduino-cli config init
           arduino-cli core update-index \
@@ -50,7 +69,9 @@ jobs:
 
       - name: Compile firmware
         run: |
+          set -euo pipefail
           mkdir -p build
+
           arduino-cli compile \
             --fqbn esp32:esp32:esp32 \
             --warnings all \
@@ -73,7 +94,7 @@ jobs:
           echo "Firmware size: $SIZE bytes"
 
           if (( SIZE > LIMIT )); then
-            echo "::error::Firmware exceeds OTA partition limit"
+            echo "::error::Firmware exceeds OTA partition limit."
             exit 1
           fi
 
@@ -92,42 +113,29 @@ jobs:
             echo "Partition: Default 4MB dual-OTA"
             echo "Firmware bytes: $SIZE"
             echo "Partition limit: $LIMIT"
+            echo "Firmware version: ${RELEASE_VERSION:-build-only}"
             echo "Commit: $GITHUB_SHA"
             echo "SHA256: $HASH"
           } > artifacts/build-info.txt
 
           if [[ -n "$RELEASE_VERSION" ]]; then
-
-            if [[ ! "$RELEASE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-              echo "::error::Release version must use x.y.z format"
-              exit 1
-            fi
-
             RELEASE_URL="https://github.com/Yeasin1035/NIMO/releases/download/v${RELEASE_VERSION}/NIMO-firmware.bin"
 
             jq -n \
               --arg version "$RELEASE_VERSION" \
               --arg firmware_url "$RELEASE_URL" \
               --arg sha256 "$HASH" \
-              --arg release_notes "NIMO firmware ${RELEASE_VERSION}. Dashboard firmware uploader and OTA improvements." \
+              --arg release_notes "NIMO firmware ${RELEASE_VERSION}." \
               '{
                 version: $version,
                 firmware_url: $firmware_url,
                 sha256: $sha256,
                 release_notes: $release_notes
-              }' > firmware/manifest.json
-
-            cp firmware/manifest.json artifacts/manifest.json
+              }' > artifacts/manifest.json
           fi
 
-      - name: Commit OTA manifest
-        if: ${{ inputs.release_version != '' }}
-        uses: stefanzweifel/git-auto-commit-action@v5
-        with:
-          commit_message: "Publish NIMO OTA manifest v${{ inputs.release_version }}"
-          file_pattern: firmware/manifest.json
-          branch: main
-
+      # Publish the binary first. The OTA manifest must never point
+      # to a release asset that has not been uploaded successfully.
       - name: Create GitHub Release
         if: ${{ inputs.release_version != '' }}
         uses: softprops/action-gh-release@v2
@@ -143,7 +151,16 @@ jobs:
             artifacts/build-info.txt
             artifacts/manifest.json
 
-      - name: Upload build artifact
+      # Publish the manifest only after the Release action succeeds.
+      - name: Publish OTA manifest
+        if: ${{ inputs.release_version != '' }}
+        uses: stefanzweifel/git-auto-commit-action@v5
+        with:
+          commit_message: "Publish NIMO OTA manifest v${{ inputs.release_version }}"
+          file_pattern: firmware/manifest.json
+          branch: main
+
+      - name: Upload cloud build artifact
         uses: actions/upload-artifact@v4
         with:
           name: NIMO-firmware-${{ github.sha }}
