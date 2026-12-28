@@ -517,6 +517,8 @@ static Preferences nimoOtaPrefs;
 // The browser-selected image is validated by ESP32 Update before boot selection.
 static bool nimoManualUploadActive = false;
 static bool nimoManualUploadFailed = false;
+// True only after the manual uploader itself acquires the shared OTA lock.
+static bool nimoManualUploadOwnsOtaLock = false;
 static size_t nimoManualUploadBytes = 0;
 static size_t nimoManualUploadLimit = 0;
 static volatile bool nimoOtaRestartPending = false;
@@ -1433,15 +1435,20 @@ void nimoManualUploadReset(bool releaseLock) {
   nimoManualUploadActive = false;
   nimoManualUploadBytes = 0;
   nimoManualUploadLimit = 0;
-  if (releaseLock) {
+  // Never release a lock owned by the GitHub OTA worker.
+  if (releaseLock && nimoManualUploadOwnsOtaLock) {
     portENTER_CRITICAL(&nimoOtaMux);
     nimoOtaBusy = false;
     portEXIT_CRITICAL(&nimoOtaMux);
   }
+  nimoManualUploadOwnsOtaLock = false;
 }
 
 void nimoManualUploadFail(const char* message) {
-  Update.abort();
+  // Update.abort() is safe only when this upload acquired the OTA lock.
+  if (nimoManualUploadOwnsOtaLock) {
+    Update.abort();
+  }
   nimoManualUploadFailed = true;
   nimoOtaSetStatus(message ? message : "Manual firmware upload failed");
   nimoManualUploadReset(true);
@@ -1459,6 +1466,7 @@ void nimoManualUploadHandler() {
       return;
     }
     nimoOtaBusy = true;
+    nimoManualUploadOwnsOtaLock = true;
     nimoOtaProgress = 0;
     snprintf(nimoOtaStatus, sizeof(nimoOtaStatus), "Preparing manual firmware upload...");
     portEXIT_CRITICAL(&nimoOtaMux);
@@ -1537,6 +1545,7 @@ void nimoManualUploadHandler() {
     portENTER_CRITICAL(&nimoOtaMux);
     nimoOtaBusy = false;
     portEXIT_CRITICAL(&nimoOtaMux);
+    nimoManualUploadOwnsOtaLock = false;
     nimoOtaRestartAtMs = millis() + 2500UL;
     nimoOtaRestartPending = true;
   }
