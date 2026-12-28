@@ -513,6 +513,15 @@ static char nimoOtaSha256[65] = "";
 static uint32_t nimoOtaNextCheckMs = 0;
 static Preferences nimoOtaPrefs;
 
+// Manual dashboard upload shares the same OTA lock and inactive partition.
+// The browser-selected image is validated by ESP32 Update before boot selection.
+static bool nimoManualUploadActive = false;
+static bool nimoManualUploadFailed = false;
+static size_t nimoManualUploadBytes = 0;
+static size_t nimoManualUploadLimit = 0;
+static volatile bool nimoOtaRestartPending = false;
+static uint32_t nimoOtaRestartAtMs = 0;
+
 bool avatarEnabled = true;       // Original expressive face remains as fallback.
 uint8_t avatarCharacter = 0;     // 0=Sunny, 1=Kai, 2=Mira
 uint8_t avatarHair = 0;          // 0=default, 1=short, 2=long, 3=spiky
@@ -701,6 +710,30 @@ async function refreshNimoOtaStatus(){
 }
 setInterval(refreshNimoOtaStatus,2000);
 refreshNimoOtaStatus();
+</script>)HTML";
+  html += R"HTML(
+<div id='nimoManualUpload'>
+<h3>Manual firmware upload</h3>
+<p class='muted'>Choose a trusted NIMO .bin firmware file. The ESP32 checks the image, size and flash write before selecting it for the next boot. This manual path does not authenticate who built the file; only use firmware from a source you trust.</p>
+<form id='nimoManualUploadForm' method='POST' action='/ota-upload' enctype='multipart/form-data'>
+<input type='file' name='firmware' accept='.bin,application/octet-stream' required>
+<button id='nimoManualUploadButton' type='submit'>Upload & Install Firmware</button>
+</form>
+<p class='muted'>Keep NIMO powered and connected until the upload finishes. The device restarts only after it has sent the upload result.</p>
+</div>
+<script>
+(function(){
+ const f=document.getElementById('nimoManualUploadForm');
+ const b=document.getElementById('nimoManualUploadButton');
+ f.addEventListener('submit',function(e){
+   const file=f.querySelector('input[type=file]').files[0];
+   if(!file || !file.name.toLowerCase().endsWith('.bin')){
+     e.preventDefault(); alert('Choose a .bin firmware file.'); return;
+   }
+   if(!confirm('Install this firmware on NIMO? Make sure it is the correct build for your ESP32 board.')){e.preventDefault();return;}
+   b.disabled=true; b.textContent='Uploading firmware…';
+ });
+})();
 </script>)HTML";
 
   // Avatar Studio: compact controls plus a colour preview. The ESP32 stores
@@ -1396,6 +1429,139 @@ void nimoOtaConfirmBoot() {
   }
 }
 
+void nimoManualUploadReset(bool releaseLock) {
+  nimoManualUploadActive = false;
+  nimoManualUploadBytes = 0;
+  nimoManualUploadLimit = 0;
+  if (releaseLock) {
+    portENTER_CRITICAL(&nimoOtaMux);
+    nimoOtaBusy = false;
+    portEXIT_CRITICAL(&nimoOtaMux);
+  }
+}
+
+void nimoManualUploadFail(const char* message) {
+  Update.abort();
+  nimoManualUploadFailed = true;
+  nimoOtaSetStatus(message ? message : "Manual firmware upload failed");
+  nimoManualUploadReset(true);
+}
+
+void nimoManualUploadHandler() {
+  HTTPUpload& upload = setupServer.upload();
+
+  if (upload.status == UPLOAD_FILE_START) {
+    portENTER_CRITICAL(&nimoOtaMux);
+    if (nimoOtaBusy) {
+      portEXIT_CRITICAL(&nimoOtaMux);
+      nimoManualUploadFailed = true;
+      nimoOtaSetStatus("Another firmware operation is already running");
+      return;
+    }
+    nimoOtaBusy = true;
+    nimoOtaProgress = 0;
+    snprintf(nimoOtaStatus, sizeof(nimoOtaStatus), "Preparing manual firmware upload...");
+    portEXIT_CRITICAL(&nimoOtaMux);
+
+    nimoManualUploadActive = true;
+    nimoManualUploadFailed = false;
+    nimoManualUploadBytes = 0;
+    nimoManualUploadLimit = 0;
+
+    String filename = upload.filename;
+    filename.toLowerCase();
+    if (!filename.endsWith(".bin")) {
+      nimoManualUploadFail("Rejected: choose a .bin firmware file");
+      return;
+    }
+
+    const esp_partition_t* target = esp_ota_get_next_update_partition(nullptr);
+    if (target == nullptr || target->size == 0) {
+      nimoManualUploadFail("No alternate OTA partition is available");
+      return;
+    }
+    nimoManualUploadLimit = target->size;
+
+    if (!Update.begin(UPDATE_SIZE_UNKNOWN, U_FLASH)) {
+      nimoManualUploadFail("Could not prepare the inactive firmware slot");
+      return;
+    }
+    nimoOtaSetStatus("Uploading manual firmware...");
+  }
+  else if (upload.status == UPLOAD_FILE_WRITE) {
+    if (!nimoManualUploadActive || nimoManualUploadFailed) return;
+
+    if (upload.currentSize == 0 ||
+        nimoManualUploadBytes + upload.currentSize > nimoManualUploadLimit) {
+      nimoManualUploadFail("Rejected: firmware exceeds inactive OTA slot capacity");
+      return;
+    }
+
+    if (nimoManualUploadBytes == 0 && upload.buf[0] != 0xE9) {
+      nimoManualUploadFail("Rejected: file is not a valid ESP32 app image");
+      return;
+    }
+
+    if (Update.write(upload.buf, upload.currentSize) != upload.currentSize) {
+      nimoManualUploadFail("Flash write failed; previous firmware remains selected");
+      return;
+    }
+    nimoManualUploadBytes += upload.currentSize;
+    // The multipart stream does not provide a trustworthy total size up front.
+    // Show activity without pretending this is a percentage of the full file.
+    nimoOtaSetProgress(0);
+    char status[112];
+    snprintf(status, sizeof(status), "Uploading manual firmware: %u bytes",
+             (unsigned int)nimoManualUploadBytes);
+    nimoOtaSetStatus(status);
+  }
+  else if (upload.status == UPLOAD_FILE_END) {
+    if (!nimoManualUploadActive || nimoManualUploadFailed) return;
+    if (nimoManualUploadBytes < 1024) {
+      nimoManualUploadFail("Rejected: firmware file is empty or incomplete");
+      return;
+    }
+
+    if (!Update.end() || !Update.isFinished()) {
+      const char* reason = Update.errorString();
+      char message[112];
+      snprintf(message, sizeof(message), "Firmware image rejected: %.76s",
+               reason ? reason : "validation failed");
+      nimoManualUploadFail(message);
+      return;
+    }
+
+    nimoManualUploadActive = false;
+    nimoOtaSetProgress(100);
+    nimoOtaSetStatus("Manual firmware validated and written. Restarting NIMO...");
+    portENTER_CRITICAL(&nimoOtaMux);
+    nimoOtaBusy = false;
+    portEXIT_CRITICAL(&nimoOtaMux);
+    nimoOtaRestartAtMs = millis() + 2500UL;
+    nimoOtaRestartPending = true;
+  }
+  else if (upload.status == UPLOAD_FILE_ABORTED) {
+    nimoManualUploadFail("Manual firmware upload was cancelled");
+  }
+}
+
+void nimoManualUploadResponse() {
+  if (nimoManualUploadFailed) {
+    nimoManualUploadReset(true);
+    setupServer.send(400, "text/html",
+      dashboardPage("Manual upload failed. The previous firmware remains selected; check the status and try again."));
+    return;
+  }
+  if (nimoOtaRestartPending) {
+    setupServer.send(200, "text/html",
+      dashboardPage("Firmware image validated and written. NIMO will restart shortly; keep it powered."));
+    return;
+  }
+  nimoManualUploadReset(true);
+  setupServer.send(400, "text/html",
+    dashboardPage("No complete firmware image was received. The existing firmware remains selected."));
+}
+
 void registerNimoOtaRoutes() {
   setupServer.on("/ota-check", HTTP_POST, []() {
     if (nimoOtaStartWorker(NIMO_OTA_CHECK)) {
@@ -1413,6 +1579,11 @@ void registerNimoOtaRoutes() {
       setupServer.send(400, "text/html", dashboardPage("Update could not start. Check status and internet connection."));
     }
   });
+
+  setupServer.on("/ota-upload", HTTP_POST,
+    nimoManualUploadResponse,
+    nimoManualUploadHandler
+  );
 
   setupServer.on("/ota-status", HTTP_GET, []() {
     NimoOtaSnapshot snapshot;
@@ -3512,6 +3683,11 @@ void setup() {
 // LOOP
 // ==================================================
 void loop() {
+  if (nimoOtaRestartPending && (int32_t)(millis() - nimoOtaRestartAtMs) >= 0) {
+    nimoOtaRestartPending = false;
+    ESP.restart();
+  }
+
   handleWiFiTimeSync();
 
   // Periodic check only: finding an update never installs it automatically.
