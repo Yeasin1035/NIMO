@@ -2618,7 +2618,6 @@ void drawClockPage() {
   display.print(ampm);
 
   display.setFont(&FreeSansBold18pt7b);
-   char timeStr[6];
   int safeHour = (h12 >= 1 && h12 <= 12) ? h12 : 12;
   int safeMinute = (t.tm_min >= 0 && t.tm_min <= 59) ? t.tm_min : 0;
   char timeStr[6] = {
