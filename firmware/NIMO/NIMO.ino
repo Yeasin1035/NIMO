@@ -2619,11 +2619,16 @@ void drawClockPage() {
 
   display.setFont(&FreeSansBold18pt7b);
    char timeStr[6];
-  snprintf(timeStr, sizeof(timeStr), "%02d:%02d", h12, t.tm_min);
-  int16_t x1, y1; uint16_t w, h;
-  display.getTextBounds(timeStr, 0, 0, &x1, &y1, &w, &h);
-  display.setCursor((SCREEN_WIDTH - w) / 2, 42);
-  display.print(timeStr);
+  int safeHour = (h12 >= 1 && h12 <= 12) ? h12 : 12;
+  int safeMinute = (t.tm_min >= 0 && t.tm_min <= 59) ? t.tm_min : 0;
+  char timeStr[6] = {
+    char('0' + (safeHour / 10)),
+    char('0' + (safeHour % 10)),
+    ':',
+    char('0' + (safeMinute / 10)),
+    char('0' + (safeMinute % 10)),
+    '\0'
+  };
 
   display.setFont(&FreeSans9pt7b);
   char dateStr[20];
