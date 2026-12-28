@@ -186,8 +186,23 @@ const unsigned char bmp_zzz[] PROGMEM = {
 // ==================================================
 // GLOBALS
 // ==================================================
-int currentPage = 0; // 0=Face, 1=Clock, 2=Weather, 3=Alarm, 4=Pomodoro, 5=Timer, 6=System
+int currentPage = 0; // Existing renderer IDs: 0=Motion/Face, 1=Clock, 2=Weather, 3=Alarm, 4=Pomodoro, 5=Timer, 6=System
 int subPage = 0;
+
+// NIMO 1.0.1 navigation shell. Existing application engines/renderers remain
+// intact; this state machine only controls which screen is currently visible.
+enum NimoUiMode : uint8_t { NIMO_UI_MAIN_MENU, NIMO_UI_CLOCK_MENU, NIMO_UI_APP };
+NimoUiMode nimoUiMode = NIMO_UI_MAIN_MENU;
+uint8_t nimoMainMenuIndex = 0;
+uint8_t nimoClockMenuIndex = 0;
+bool nimoSetupComplete = false;
+bool nimoAppEnabled[4] = { true, true, true, true }; // Clock, Weather, Motion, Settings
+bool nimoClockAppEnabled[5] = { true, true, true, true, true };
+Preferences nimoUiPrefs;
+
+const char* const NIMO_MAIN_MENU_LABELS[] = { "Clock", "Weather", "Motion", "Settings" };
+const uint8_t NIMO_MAIN_MENU_PAGES[] = { 1, 2, 0, 6 };
+const char* const NIMO_CLOCK_MENU_LABELS[] = { "Clock & Date", "Timer", "Pomodoro", "Alarm", "Stopwatch" };
 
 // ==================================================
 // POMODORO ENGINE
@@ -230,6 +245,155 @@ bool isLongPressHandled = false;
 const unsigned long LONG_PRESS_TIME = 800;
 const unsigned long DOUBLE_TAP_DELAY = 300;
 const unsigned long SET_SAVE_TOUCH_TIME = 3000;
+
+// ==================================================
+// NIMO UI SETTINGS + MENU HELPERS
+// ==================================================
+void loadNimoUiSettings() {
+  nimoUiPrefs.begin("nimoui", true);
+  nimoSetupComplete = nimoUiPrefs.getBool("setup", false);
+  nimoAppEnabled[0] = nimoUiPrefs.getBool("appClock", true);
+  nimoAppEnabled[1] = nimoUiPrefs.getBool("appWeather", true);
+  nimoAppEnabled[2] = nimoUiPrefs.getBool("appMotion", true);
+  nimoAppEnabled[3] = nimoUiPrefs.getBool("appSettings", true);
+  nimoClockAppEnabled[0] = nimoUiPrefs.getBool("clockDate", true);
+  nimoClockAppEnabled[1] = nimoUiPrefs.getBool("clockTimer", true);
+  nimoClockAppEnabled[2] = nimoUiPrefs.getBool("clockPomo", true);
+  nimoClockAppEnabled[3] = nimoUiPrefs.getBool("clockAlarm", true);
+  nimoClockAppEnabled[4] = nimoUiPrefs.getBool("clockStopwatch", true);
+  nimoUiPrefs.end();
+}
+
+void saveNimoUiSettings() {
+  nimoUiPrefs.begin("nimoui", false);
+  nimoUiPrefs.putBool("setup", nimoSetupComplete);
+  nimoUiPrefs.putBool("appClock", nimoAppEnabled[0]);
+  nimoUiPrefs.putBool("appWeather", nimoAppEnabled[1]);
+  nimoUiPrefs.putBool("appMotion", nimoAppEnabled[2]);
+  nimoUiPrefs.putBool("appSettings", nimoAppEnabled[3]);
+  nimoUiPrefs.putBool("clockDate", nimoClockAppEnabled[0]);
+  nimoUiPrefs.putBool("clockTimer", nimoClockAppEnabled[1]);
+  nimoUiPrefs.putBool("clockPomo", nimoClockAppEnabled[2]);
+  nimoUiPrefs.putBool("clockAlarm", nimoClockAppEnabled[3]);
+  nimoUiPrefs.putBool("clockStopwatch", nimoClockAppEnabled[4]);
+  nimoUiPrefs.end();
+}
+
+uint8_t nimoEnabledMainMenuCount() {
+  uint8_t count = 0;
+  for (uint8_t i = 0; i < 4; ++i) if (nimoAppEnabled[i]) ++count;
+  return count;
+}
+
+uint8_t nimoEnabledClockMenuCount() {
+  uint8_t count = 0;
+  for (uint8_t i = 0; i < 5; ++i) if (nimoClockAppEnabled[i]) ++count;
+  return count;
+}
+
+uint8_t nimoClockMenuIndexToApp(uint8_t visibleIndex) {
+  for (uint8_t i = 0; i < 5; ++i) {
+    if (!nimoClockAppEnabled[i]) continue;
+    if (visibleIndex == 0) return i;
+    --visibleIndex;
+  }
+  return 0;
+}
+
+uint8_t nimoMainMenuIndexToApp(uint8_t visibleIndex) {
+  for (uint8_t i = 0; i < 4; ++i) {
+    if (!nimoAppEnabled[i]) continue;
+    if (visibleIndex == 0) return i;
+    --visibleIndex;
+  }
+  return 0;
+}
+
+void nimoMoveMenuSelection(int direction) {
+  if (nimoUiMode == NIMO_UI_MAIN_MENU) {
+    uint8_t count = nimoEnabledMainMenuCount();
+    if (count == 0) { nimoMainMenuIndex = 0; return; }
+    nimoMainMenuIndex = (uint8_t)((nimoMainMenuIndex + count + direction) % count);
+  } else if (nimoUiMode == NIMO_UI_CLOCK_MENU) {
+    uint8_t count = nimoEnabledClockMenuCount();
+    if (count == 0) { nimoClockMenuIndex = 0; return; }
+    nimoClockMenuIndex = (uint8_t)((nimoClockMenuIndex + count + direction) % count);
+  }
+}
+
+void nimoOpenSelectedMenuItem() {
+  if (nimoUiMode == NIMO_UI_MAIN_MENU) {
+    if (nimoEnabledMainMenuCount() == 0) return;
+    uint8_t app = nimoMainMenuIndexToApp(nimoMainMenuIndex);
+    if (app == 0) {
+      nimoUiMode = NIMO_UI_CLOCK_MENU;
+      nimoClockMenuIndex = 0;
+    } else {
+      currentPage = NIMO_MAIN_MENU_PAGES[app];
+      subPage = 0;
+      nimoUiMode = NIMO_UI_APP;
+    }
+  } else if (nimoUiMode == NIMO_UI_CLOCK_MENU) {
+    if (nimoEnabledClockMenuCount() == 0) return;
+    uint8_t app = nimoClockMenuIndexToApp(nimoClockMenuIndex);
+    switch (app) {
+      case 0: currentPage = 1; timerMode = TIMER_COUNTDOWN; break;
+      case 1: currentPage = 5; timerMode = TIMER_COUNTDOWN; break;
+      case 2: currentPage = 4; break;
+      case 3: currentPage = 3; break;
+      case 4: currentPage = 5; timerMode = TIMER_STOPWATCH; resetTimer(); break;
+    }
+    subPage = 0;
+    nimoUiMode = NIMO_UI_APP;
+  }
+  tapCounter = 0;
+}
+
+void nimoExitCurrentScreen() {
+  if (nimoUiMode == NIMO_UI_APP) {
+    if (currentPage == 5 && timerMode == TIMER_STOPWATCH) resetTimer();
+    nimoUiMode = (currentPage == 1 || currentPage == 3 || currentPage == 4 || currentPage == 5)
+      ? NIMO_UI_CLOCK_MENU : NIMO_UI_MAIN_MENU;
+    subPage = 0;
+  } else if (nimoUiMode == NIMO_UI_CLOCK_MENU) {
+    nimoUiMode = NIMO_UI_MAIN_MENU;
+  }
+  tapCounter = 0;
+}
+
+void drawNimoSetupPrompt() {
+  display.setFont(NULL);
+  display.setTextSize(1);
+  display.setTextColor(SSD1306_WHITE);
+  display.setCursor(14, 2); display.print("PLEASE SET ME UP!");
+  display.setCursor(0, 16); display.print("WiFi: NIMO-Setup");
+  display.setCursor(0, 28); display.print("Pass: nimo1234");
+  display.setCursor(0, 40); display.print("Open: 192.168.4.1");
+  display.setCursor(0, 55); display.print("Finish in dashboard");
+}
+
+void drawNimoMenu(const char* title, const char* const* labels, uint8_t count, uint8_t selected) {
+  display.setFont(NULL);
+  display.setTextSize(1);
+  display.setTextColor(SSD1306_WHITE);
+  display.setCursor(0, 0); display.print(title);
+  display.drawFastHLine(0, 11, 128, SSD1306_WHITE);
+  uint8_t first = selected > 2 ? selected - 2 : 0;
+  if (first + 4 > count) first = count > 4 ? count - 4 : 0;
+  for (uint8_t row = 0; row < 4 && first + row < count; ++row) {
+    uint8_t item = first + row;
+    int y = 15 + row * 12;
+    if (item == selected) {
+      display.fillRoundRect(0, y - 1, 128, 11, 2, SSD1306_WHITE);
+      display.setTextColor(SSD1306_BLACK);
+    } else display.setTextColor(SSD1306_WHITE);
+    display.setCursor(5, y); display.print(labels[item]);
+  }
+  display.setTextColor(SSD1306_WHITE);
+  display.setCursor(0, 58); display.print("TOUCH:NEXT  BTN:OPEN");
+}
+
+
 
 // ==================================================
 // ALARM STATE (new)
@@ -489,6 +653,21 @@ String dashboardPage(const String& message) {
 <button type='submit'>Save & Apply Wi-Fi Mode</button></form>
 <p class='muted'>Repeater network address: 192.168.77.1. The ESP32 uses one 2.4 GHz radio, so speed and capacity are limited. Arduino-ESP32 3.x is required for built-in NAPT internet sharing.</p>
 <hr><h2>Pomodoro</h2><form method="POST" action="/pomo-save"><label>Focus minutes</label><input name="focus" type="number" min="1" max="99" value=")HTML" + String(pomoFocusMinutes) + R"HTML("><label>Short break</label><input name="short" type="number" min="1" max="60" value=")HTML" + String(pomoShortMinutes) + R"HTML("><label>Long break</label><input name="long" type="number" min="1" max="90" value=")HTML" + String(pomoLongMinutes) + R"HTML("><label>Sessions</label><input name="target" type="number" min="1" max="12" value=")HTML" + String(pomoSessionsTarget) + R"HTML("><button type="submit">Save Pomodoro</button></form><form method="POST" action="/pomo-start"><button>Start Focus</button></form><form method="POST" action="/pomo-stop"><button>Stop Pomodoro</button></form>)HTML";
+  // Menu configuration is stored independently from Wi-Fi and application data.
+  html += R"HTML(<hr><h2>OLED App Menu</h2><p class='muted'>Choose which main-menu applications appear on NIMO. Clock tools remain inside the Clock submenu.</p><form method='POST' action='/menu-save'>)HTML";
+  html += String("<label><input style='width:auto' type='checkbox' name='clock' value='1'") + (nimoAppEnabled[0] ? " checked" : "") + ">Clock (includes Timer, Pomodoro, Alarm & Stopwatch)</label>";
+  html += String("<label><input style='width:auto' type='checkbox' name='weather' value='1'") + (nimoAppEnabled[1] ? " checked" : "") + ">Weather</label>";
+  html += String("<label><input style='width:auto' type='checkbox' name='motion' value='1'") + (nimoAppEnabled[2] ? " checked" : "") + ">Motion / Face</label>";
+  html += String("<label><input style='width:auto' type='checkbox' name='settings' value='1'") + (nimoAppEnabled[3] ? " checked" : "") + ">Settings / System</label>";
+  html += "<h3>Clock submenu</h3>";
+  const char* clockFieldNames[] = {"clockDate", "clockTimer", "clockPomo", "clockAlarm", "clockStopwatch"};
+  const char* clockFieldLabels[] = {"Clock & Date", "Timer", "Pomodoro", "Alarm", "Stopwatch"};
+  for (uint8_t i = 0; i < 5; ++i) {
+    html += String("<label><input style='width:auto' type='checkbox' name='") + clockFieldNames[i] + "' value='1'" + (nimoClockAppEnabled[i] ? " checked" : "") + ">" + clockFieldLabels[i] + "</label>";
+  }
+  html += R"HTML(<button type='submit'>Save App Menu</button></form>)HTML";
+  html += String("<p class='muted'>Initial setup: ") + (nimoSetupComplete ? "Completed" : "Not completed") + R"HTML(</p><form method='POST' action='/complete-setup'><button type='submit'>Finish NIMO Setup</button></form>)HTML";
+
   // Firmware updater. Status is refreshed asynchronously without blocking the robot UI.
   NimoOtaSnapshot otaView;
   nimoOtaGetSnapshot(otaView);
@@ -1260,6 +1439,36 @@ void startWiFiDashboard() {
   setupServer.on("/change-wifi", HTTP_POST, handleWiFiChange);
   setupServer.on("/wifi-mode", HTTP_POST, handleNimoWiFiModeChange);
   setupServer.on("/avatar-save", HTTP_POST, handleAvatarSave);
+  setupServer.on("/menu-save", HTTP_POST, []() {
+    nimoAppEnabled[0] = setupServer.hasArg("clock");
+    nimoAppEnabled[1] = setupServer.hasArg("weather");
+    nimoAppEnabled[2] = setupServer.hasArg("motion");
+    nimoAppEnabled[3] = setupServer.hasArg("settings");
+    nimoClockAppEnabled[0] = setupServer.hasArg("clockDate");
+    nimoClockAppEnabled[1] = setupServer.hasArg("clockTimer");
+    nimoClockAppEnabled[2] = setupServer.hasArg("clockPomo");
+    nimoClockAppEnabled[3] = setupServer.hasArg("clockAlarm");
+    nimoClockAppEnabled[4] = setupServer.hasArg("clockStopwatch");
+    if (nimoEnabledClockMenuCount() == 0) nimoClockAppEnabled[0] = true;
+    if (nimoEnabledMainMenuCount() == 0) {
+      nimoAppEnabled[0] = true;
+      setupServer.send(400, "text/html", dashboardPage("At least one main-menu app must remain enabled. Clock was restored."));
+      saveNimoUiSettings();
+      return;
+    }
+    saveNimoUiSettings();
+    nimoMainMenuIndex = 0;
+    setupServer.send(200, "text/html", dashboardPage("App menu preferences saved."));
+  });
+  setupServer.on("/complete-setup", HTTP_POST, []() {
+    if (savedWiFiSSID.length() == 0 || CITY.length() == 0 || COUNTRY_CODE.length() == 0) {
+      setupServer.send(400, "text/html", dashboardPage("Finish Wi-Fi and location settings before completing setup."));
+      return;
+    }
+    nimoSetupComplete = true;
+    saveNimoUiSettings();
+    setupServer.send(200, "text/html", dashboardPage("NIMO setup completed. The OLED will now open the app menu."));
+  });
   registerNimoOtaRoutes();
   setupServer.on("/buzzer-test", HTTP_POST, [](){ triggerBuzzerTest(); setupServer.send(200, "text/html", dashboardPage("Buzzer test started for 2 seconds.")); });
   setupServer.on("/pomo-start", HTTP_POST, [](){ startPomodoroFocus(); setupServer.send(200, "text/html", dashboardPage("Pomodoro started.")); });
@@ -1417,7 +1626,7 @@ void startSetupPortal() {
   nimoNAPTEnabled = false;
 
   // AP-only mode makes the setup hotspot reliably available while offline.
-  // The normal face/UI remains active; setup details are shown on the System page.
+  // The OLED displays the first-run dashboard instructions while setup is incomplete.
   WiFi.disconnect(false, false);
   WiFi.mode(WIFI_AP);
   WiFi.softAP(SETUP_AP_NAME, SETUP_AP_PASSWORD);
@@ -1431,7 +1640,31 @@ void startSetupPortal() {
     setupServer.on("/change-wifi", HTTP_POST, handleWiFiChange);
     setupServer.on("/wifi-mode", HTTP_POST, handleNimoWiFiModeChange);
     setupServer.on("/avatar-save", HTTP_POST, handleAvatarSave);
-  registerNimoOtaRoutes();
+    setupServer.on("/menu-save", HTTP_POST, []() {
+      nimoAppEnabled[0] = setupServer.hasArg("clock");
+      nimoAppEnabled[1] = setupServer.hasArg("weather");
+      nimoAppEnabled[2] = setupServer.hasArg("motion");
+      nimoAppEnabled[3] = setupServer.hasArg("settings");
+      nimoClockAppEnabled[0] = setupServer.hasArg("clockDate");
+      nimoClockAppEnabled[1] = setupServer.hasArg("clockTimer");
+      nimoClockAppEnabled[2] = setupServer.hasArg("clockPomo");
+      nimoClockAppEnabled[3] = setupServer.hasArg("clockAlarm");
+      nimoClockAppEnabled[4] = setupServer.hasArg("clockStopwatch");
+      if (nimoEnabledClockMenuCount() == 0) nimoClockAppEnabled[0] = true;
+      if (nimoEnabledMainMenuCount() == 0) nimoAppEnabled[0] = true;
+      saveNimoUiSettings();
+      setupServer.send(200, "text/html", dashboardPage("App menu preferences saved."));
+    });
+    setupServer.on("/complete-setup", HTTP_POST, []() {
+      if (savedWiFiSSID.length() == 0 || CITY.length() == 0 || COUNTRY_CODE.length() == 0) {
+        setupServer.send(400, "text/html", dashboardPage("Finish Wi-Fi and location settings before completing setup."));
+        return;
+      }
+      nimoSetupComplete = true;
+      saveNimoUiSettings();
+      setupServer.send(200, "text/html", dashboardPage("NIMO setup completed. The OLED will now open the app menu."));
+    });
+    registerNimoOtaRoutes();
     setupServer.onNotFound([](){
       if (setupPortalActive || (WiFi.status() != WL_CONNECTED && nimoWiFiMode != NIMO_WIFI_HOTSPOT)) setupServer.send(404, "text/html", setupPage("Page not found."));
       else setupServer.send(404, "text/html", dashboardPage("Page not found."));
@@ -1647,7 +1880,7 @@ void updateMotion() {
 
   // Continuous shake mode: NIMO remains dizzy for as long as real shaking
   // continues. A brief sensor quiet period is required before recovery.
-  if (currentPage == 0 && !isAngry) {
+  if (nimoUiMode == NIMO_UI_APP && currentPage == 0 && !isAngry) {
     if (!isShaking && shakeIntensity >= SHAKE_START_THRESHOLD) {
       isShaking = true;
       shakeStartTime = now;
@@ -1681,7 +1914,7 @@ void updateMotion() {
     targetPupilY = constrain(currentPitch / 3.0f + random(-4, 5), -10, 10);
     leftEye.targetPupilX = rightEye.targetPupilX = targetPupilX;
     leftEye.targetPupilY = rightEye.targetPupilY = targetPupilY;
-  } else if (!isAngry && currentPage == 0) {
+  } else if (nimoUiMode == NIMO_UI_APP && !isAngry && currentPage == 0) {
     float rawX = currentRoll / 5.0f;
     float rawY = currentPitch / 5.0f;
     targetPupilX = constrain(rawX, -12, 12);
@@ -1717,7 +1950,7 @@ void updateIdlePersonality() {
     Serial.println("TOUCH: reaction finished");
   }
 
-  const bool faceAvailable = (currentPage == 0 && !isShaking && !isAngry &&
+  const bool faceAvailable = (nimoUiMode == NIMO_UI_APP && currentPage == 0 && !isShaking && !isAngry &&
                               !buzzerActive && !clockSetMode && !alarmSetMode);
   if (!faceAvailable) {
     idleGazeTargetX = 0;
@@ -1953,41 +2186,40 @@ void handleTouch() {
     return;
   }
 
+  if (!nimoSetupComplete) {
+    lastPinState = currentPinState;
+    return;
+  }
+
   if (currentPinState && !lastPinState) {
     pressStartTime = now;
     isLongPressHandled = false;
     Serial.println("TOUCH: sensor activated");
   } else if (currentPinState && lastPinState) {
     if (now - pressStartTime >= LONG_PRESS_TIME && !isLongPressHandled) {
-      if (currentPage == 0 && !isShaking && !isAngry) {
-        currentMood++;
-        if (currentMood > MOOD_SUSPICIOUS) currentMood = 0;
-        weatherMood = currentMood;
-      } else if (currentPage == 4) {
-        togglePomodoro();
+      // A touch hold is the universal BACK/EXIT gesture outside setting modes.
+      if (nimoUiMode != NIMO_UI_MAIN_MENU) {
+        nimoExitCurrentScreen();
+        Serial.println("TOUCH: hold -> BACK");
       }
       isLongPressHandled = true;
     }
   } else if (!currentPinState && lastPinState) {
     if (now - pressStartTime < LONG_PRESS_TIME && !isLongPressHandled) {
-      tapCounter++;
-      lastTapTime = now;
+      if (nimoUiMode == NIMO_UI_MAIN_MENU || nimoUiMode == NIMO_UI_CLOCK_MENU) {
+        nimoMoveMenuSelection(1);
+      } else {
+        tapCounter++;
+        lastTapTime = now;
+      }
     }
   }
   lastPinState = currentPinState;
 
-  if (tapCounter > 0 && now - lastTapTime > DOUBLE_TAP_DELAY) {
-    if (tapCounter == 1) {
-      if (subPage != 0) subPage = 0;
-      else {
-        currentPage++;
-        if (currentPage > 6) currentPage = 0;
-        subPage = 0;
-      }
-    } else if (tapCounter >= 2) {
+  // Preserve the legacy double-touch shortcuts inside applications only.
+  if (nimoUiMode == NIMO_UI_APP && tapCounter > 0 && now - lastTapTime > DOUBLE_TAP_DELAY) {
+    if (tapCounter >= 2) {
       if (currentPage == 0) {
-        // Double-tap the face for a friendly, unmistakable response.
-        // Page navigation on a single tap remains unchanged.
         if (!isShaking && !isAngry && !buzzerActive) {
           currentMood = MOOD_LOVE;
           touchReactionActive = true;
@@ -1995,18 +2227,16 @@ void handleTouch() {
           Serial.println("TOUCH: double-tap -> LOVE reaction");
         }
       } else if (currentPage == 4) {
-        // Double touch and physical-button double click share skip behavior.
         skipPomodoroPhase();
       } else if (currentPage == 1) {
-        // Double touch on Clock toggles Local Clock <-> World Clock.
         subPage = (subPage == 1) ? 0 : 1;
       } else if (currentPage == 2) {
-        // Double touch on Weather toggles Current Weather <-> 3-Day Forecast.
         subPage = (subPage == 2) ? 0 : 2;
       }
     }
     tapCounter = 0;
   }
+
 }
 
 
@@ -2079,17 +2309,17 @@ void handleAlarmButton() {
   // Hold detection. This is independent of touch handling.
   if (pressed && lastAlarmBtnState && !alarmBtnLongHandled) {
     if (now - alarmBtnPressStart >= ALARM_LONG_PRESS_TIME) {
-      if (alarmBtnPageAtPress == 5 && currentPage == 5) {
+      if (nimoUiMode == NIMO_UI_APP && alarmBtnPageAtPress == 5 && currentPage == 5) {
         if (timerMode == TIMER_COUNTDOWN) { timerEditMode = !timerEditMode; timerState = TIMER_IDLE; timerElapsedBeforePause = 0; timerEndMs = 0; }
         else resetTimer();
         timerButtonSinglePending = false;
         Serial.println("BUTTON: 3s hold -> TIMER EDIT/CLEAR");
-      } else if (alarmBtnPageAtPress == 4) {
+      } else if (nimoUiMode == NIMO_UI_APP && alarmBtnPageAtPress == 4) {
         // On the Pomodoro page, a 3-second hold resets the whole session.
         stopPomodoro();
         pomoButtonSinglePending = false;
         Serial.println("BUTTON: 3s hold -> POMODORO RESET");
-      } else if (currentPage == 1 && !clockSetMode && !alarmSetMode) {
+      } else if (nimoUiMode == NIMO_UI_APP && currentPage == 1 && !clockSetMode && !alarmSetMode) {
         // Enter clock setting. Works from either clock subpage.
         struct tm t;
         if (getNimoLocalTime(&t)) {
@@ -2105,7 +2335,7 @@ void handleAlarmButton() {
         settingTouchSaveHandled = false;
         tapCounter = 0;
         Serial.println("BUTTON: 3s -> CLOCK SETTING");
-      } else if (currentPage == 3 && !alarmSetMode && !clockSetMode) {
+      } else if (nimoUiMode == NIMO_UI_APP && currentPage == 3 && !alarmSetMode && !clockSetMode) {
         // Enter alarm setting.
         alarmSetMode = true;
         alarmSettingHour = true;
@@ -2125,7 +2355,12 @@ void handleAlarmButton() {
   if (!pressed && lastAlarmBtnState) {
     unsigned long held = now - alarmBtnPressStart;
     if (!alarmBtnLongHandled && held < ALARM_LONG_PRESS_TIME) {
-      if (alarmBtnPageAtPress == 4 && currentPage == 4 && !clockSetMode && !alarmSetMode) {
+      if (!nimoSetupComplete) {
+        Serial.println("BUTTON: ignored until setup is completed");
+      } else if (nimoUiMode == NIMO_UI_MAIN_MENU || nimoUiMode == NIMO_UI_CLOCK_MENU) {
+        nimoOpenSelectedMenuItem();
+        Serial.println("BUTTON: menu item opened");
+      } else if (nimoUiMode == NIMO_UI_APP && alarmBtnPageAtPress == 4 && currentPage == 4 && !clockSetMode && !alarmSetMode) {
         // A release is a candidate click. Wait briefly to distinguish a
         // single click from a double click.
         if (pomoButtonSinglePending) {
@@ -2145,7 +2380,7 @@ void handleAlarmButton() {
           pomoButtonPendingAt = now;
           pomoButtonSinglePending = true;
         }
-      } else if (alarmBtnPageAtPress == 5 && currentPage == 5 && !clockSetMode && !alarmSetMode) {
+      } else if (nimoUiMode == NIMO_UI_APP && alarmBtnPageAtPress == 5 && currentPage == 5 && !clockSetMode && !alarmSetMode) {
         handleTimerButtonClick();
       } else if (clockSetMode) {
         if (clockSettingHour) {
@@ -2172,7 +2407,7 @@ void handleAlarmButton() {
 
   if (!pressed && timerButtonSinglePending && now - timerButtonPendingAt > DOUBLE_TAP_DELAY) {
     timerButtonSinglePending = false;
-    if (currentPage == 5 && !clockSetMode && !alarmSetMode) {
+    if (nimoUiMode == NIMO_UI_APP && currentPage == 5 && !clockSetMode && !alarmSetMode) {
       if (timerEditMode) { timerDurationMs += 60000UL; if (timerDurationMs > 99UL * 60UL * 1000UL) timerDurationMs = 60000UL; saveTimerSettings(); }
       else toggleTimer();
       Serial.println("BUTTON: single click -> TIMER START/PAUSE");
@@ -2183,7 +2418,7 @@ void handleAlarmButton() {
   // Do not fire while the button is being held; a hold must remain a reset.
   if (!pressed && pomoButtonSinglePending && now - pomoButtonPendingAt > DOUBLE_TAP_DELAY) {
     pomoButtonSinglePending = false;
-    if (currentPage == 4 && !clockSetMode && !alarmSetMode) {
+    if (nimoUiMode == NIMO_UI_APP && currentPage == 4 && !clockSetMode && !alarmSetMode) {
       togglePomodoro();
       Serial.println("BUTTON: single click -> POMODORO START/PAUSE");
     }
@@ -3214,6 +3449,7 @@ void setup() {
   loadPomodoroSettings();
   loadTimerSettings();
   loadAvatarSettings();
+  loadNimoUiSettings();
 
   if (!display.begin(SSD1306_SWITCHCAPVCC, 0x3C)) {
     Serial.println("OLED: initialization FAILED (check wiring/address)");
@@ -3329,15 +3565,34 @@ void loop() {
   }
 
   display.clearDisplay();
-  if (currentPage == 0) { if (avatarEnabled) drawAvatarPage(); else drawEmoPage(); }
-  else if (currentPage == 1) { if (subPage == 1) drawWorldClockPage(); else drawClockPage(); }
-  else if (currentPage == 2) { if (subPage == 2) drawForecastPage(); else drawWeatherPage(); }
-  else if (currentPage == 3) drawAlarmPage();
-  else if (currentPage == 4) drawPomodoroPage();
-  else if (currentPage == 5) drawTimerPage();
-  else if (currentPage == 6) drawSystemPage();
-
-  if (currentPage != 3) drawAlarmBanner();
+  if (!nimoSetupComplete) {
+    drawNimoSetupPrompt();
+  } else if (nimoUiMode == NIMO_UI_MAIN_MENU) {
+    const char* visibleLabels[4]; uint8_t visibleCount = 0;
+    for (uint8_t i = 0; i < 4; ++i) if (nimoAppEnabled[i]) visibleLabels[visibleCount++] = NIMO_MAIN_MENU_LABELS[i];
+    if (visibleCount == 0) { display.setCursor(8, 26); display.print("No apps enabled"); }
+    else {
+      if (nimoMainMenuIndex >= visibleCount) nimoMainMenuIndex = 0;
+      drawNimoMenu("NIMO MENU", visibleLabels, visibleCount, nimoMainMenuIndex);
+    }
+  } else if (nimoUiMode == NIMO_UI_CLOCK_MENU) {
+    const char* visibleClockLabels[5]; uint8_t visibleClockCount = 0;
+    for (uint8_t i = 0; i < 5; ++i) if (nimoClockAppEnabled[i]) visibleClockLabels[visibleClockCount++] = NIMO_CLOCK_MENU_LABELS[i];
+    if (visibleClockCount == 0) { display.setCursor(8, 26); display.print("No clock apps enabled"); }
+    else {
+      if (nimoClockMenuIndex >= visibleClockCount) nimoClockMenuIndex = 0;
+      drawNimoMenu("CLOCK", visibleClockLabels, visibleClockCount, nimoClockMenuIndex);
+    }
+  } else {
+    if (currentPage == 0) { if (avatarEnabled) drawAvatarPage(); else drawEmoPage(); }
+    else if (currentPage == 1) { if (subPage == 1) drawWorldClockPage(); else drawClockPage(); }
+    else if (currentPage == 2) { if (subPage == 2) drawForecastPage(); else drawWeatherPage(); }
+    else if (currentPage == 3) drawAlarmPage();
+    else if (currentPage == 4) drawPomodoroPage();
+    else if (currentPage == 5) drawTimerPage();
+    else if (currentPage == 6) drawSystemPage();
+    if (currentPage != 3) drawAlarmBanner();
+  }
   display.display();
   delay(20);
 }
