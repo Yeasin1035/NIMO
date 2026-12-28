@@ -1,14 +1,21 @@
+
 name: NIMO ESP32 Cloud Build
 
 on:
   workflow_dispatch:
+    inputs:
+      release_version:
+        description: "Release version (e.g. 1.0.1). Leave blank for build only."
+        required: false
+        type: string
+
   push:
     paths:
       - "firmware/NIMO/**"
       - ".github/workflows/nimo-cloud-build.yml"
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -19,6 +26,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          token: ${{ github.token }}
 
       - name: Set up Arduino CLI
         uses: arduino/setup-arduino-cli@v2
@@ -26,8 +35,10 @@ jobs:
       - name: Install ESP32 Arduino Core
         run: |
           arduino-cli config init
-          arduino-cli core update-index --additional-urls https://raw.githubusercontent.com/espressif/arduino-esp32/gh-pages/package_esp32_index.json
-          arduino-cli core install esp32:esp32@2.0.17 --additional-urls https://raw.githubusercontent.com/espressif/arduino-esp32/gh-pages/package_esp32_index.json
+          arduino-cli core update-index \
+            --additional-urls https://raw.githubusercontent.com/espressif/arduino-esp32/gh-pages/package_esp32_index.json
+          arduino-cli core install esp32:esp32@2.0.17 \
+            --additional-urls https://raw.githubusercontent.com/espressif/arduino-esp32/gh-pages/package_esp32_index.json
 
       - name: Install libraries
         run: |
@@ -46,10 +57,13 @@ jobs:
             --output-dir build \
             firmware/NIMO
 
-      - name: Prepare firmware artifact
+      - name: Prepare firmware artifacts
         shell: bash
+        env:
+          RELEASE_VERSION: ${{ inputs.release_version }}
         run: |
           set -euo pipefail
+
           APP_BIN="build/NIMO.ino.bin"
           test -s "$APP_BIN"
 
@@ -57,6 +71,7 @@ jobs:
           LIMIT=1310720
 
           echo "Firmware size: $SIZE bytes"
+
           if (( SIZE > LIMIT )); then
             echo "::error::Firmware exceeds OTA partition limit"
             exit 1
@@ -64,7 +79,11 @@ jobs:
 
           mkdir -p artifacts
           cp "$APP_BIN" artifacts/NIMO-firmware.bin
-          sha256sum artifacts/NIMO-firmware.bin > artifacts/NIMO-firmware.sha256
+
+          HASH=$(sha256sum artifacts/NIMO-firmware.bin | awk '{print $1}')
+
+          echo "$HASH  NIMO-firmware.bin" \
+            > artifacts/NIMO-firmware.sha256
 
           {
             echo "Board: DOIT ESP32 DEVKIT V1"
@@ -74,9 +93,57 @@ jobs:
             echo "Firmware bytes: $SIZE"
             echo "Partition limit: $LIMIT"
             echo "Commit: $GITHUB_SHA"
+            echo "SHA256: $HASH"
           } > artifacts/build-info.txt
 
-      - name: Upload firmware
+          if [[ -n "$RELEASE_VERSION" ]]; then
+
+            if [[ ! "$RELEASE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::Release version must use x.y.z format"
+              exit 1
+            fi
+
+            RELEASE_URL="https://github.com/Yeasin1035/NIMO/releases/download/v${RELEASE_VERSION}/NIMO-firmware.bin"
+
+            jq -n \
+              --arg version "$RELEASE_VERSION" \
+              --arg firmware_url "$RELEASE_URL" \
+              --arg sha256 "$HASH" \
+              --arg release_notes "NIMO firmware ${RELEASE_VERSION}. Dashboard firmware uploader and OTA improvements." \
+              '{
+                version: $version,
+                firmware_url: $firmware_url,
+                sha256: $sha256,
+                release_notes: $release_notes
+              }' > firmware/manifest.json
+
+            cp firmware/manifest.json artifacts/manifest.json
+          fi
+
+      - name: Commit OTA manifest
+        if: ${{ inputs.release_version != '' }}
+        uses: stefanzweifel/git-auto-commit-action@v5
+        with:
+          commit_message: "Publish NIMO OTA manifest v${{ inputs.release_version }}"
+          file_pattern: firmware/manifest.json
+          branch: main
+
+      - name: Create GitHub Release
+        if: ${{ inputs.release_version != '' }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ inputs.release_version }}
+          target_commitish: main
+          name: NIMO Firmware v${{ inputs.release_version }}
+          generate_release_notes: true
+          make_latest: true
+          files: |
+            artifacts/NIMO-firmware.bin
+            artifacts/NIMO-firmware.sha256
+            artifacts/build-info.txt
+            artifacts/manifest.json
+
+      - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
           name: NIMO-firmware-${{ github.sha }}
