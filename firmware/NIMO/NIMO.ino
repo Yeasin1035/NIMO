@@ -1099,6 +1099,50 @@ bool nimoOtaFetchManifest() {
   }
 
   nimoOtaSetStatus("Checking GitHub for updates...");
+  
+  // OTA NETWORK DIAGNOSTICS
+  Serial.println("\n[OTA DIAG] Starting connection tests");
+
+  IPAddress manifestIP;
+  int dnsResult = WiFi.hostByName(
+    "raw.githubusercontent.com", manifestIP
+  );
+
+  if (dnsResult != 1) {
+    Serial.println("[OTA DIAG] DNS FAILED");
+    nimoOtaSetStatus("GitHub DNS resolution failed");
+    return false;
+  }
+
+  Serial.printf("[OTA DIAG] DNS OK: %s\n",
+                manifestIP.toString().c_str());
+
+  WiFiClient tcpProbe;
+  if (!tcpProbe.connect(manifestIP, 443)) {
+    Serial.println("[OTA DIAG] TCP PORT 443 FAILED");
+    nimoOtaSetStatus("GitHub TCP connection failed");
+    tcpProbe.stop();
+    return false;
+  }
+
+  Serial.println("[OTA DIAG] TCP CONNECTION OK");
+  tcpProbe.stop();
+
+  WiFiClientSecure tlsProbe;
+  tlsProbe.setCACert(NIMO_OTA_ROOT_CA);
+
+  if (!tlsProbe.connect("raw.githubusercontent.com", 443)) {
+    Serial.println("[OTA DIAG] TLS HANDSHAKE FAILED");
+    nimoOtaSetStatus("GitHub TLS handshake failed");
+    tlsProbe.stop();
+    return false;
+  }
+
+  Serial.println("[OTA DIAG] TLS HANDSHAKE OK");
+  tlsProbe.stop();
+
+  Serial.println("[OTA DIAG] Starting HTTP request");
+
   WiFiClientSecure secureClient;
   secureClient.setCACert(NIMO_OTA_ROOT_CA);
   HTTPClient http;
