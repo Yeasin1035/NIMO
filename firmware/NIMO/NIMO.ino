@@ -1132,11 +1132,16 @@ bool nimoOtaFetchManifest() {
   tlsProbe.setCACert(NIMO_OTA_ROOT_CA);
 
   if (!tlsProbe.connect("raw.githubusercontent.com", 443)) {
-    Serial.println("[OTA DIAG] TLS HANDSHAKE FAILED");
-    nimoOtaSetStatus("GitHub TLS handshake failed");
-    tlsProbe.stop();
-    return false;
-  }
+  char tlsError[160] = {0};
+  int tlsCode = tlsProbe.lastError(tlsError, sizeof(tlsError));
+
+  Serial.printf("[OTA DIAG] TLS FAILED: %d\n", tlsCode);
+  Serial.printf("[OTA DIAG] TLS DETAILS: %s\n", tlsError);
+
+  nimoOtaSetStatus("GitHub TLS handshake failed");
+  tlsProbe.stop();
+  return false;
+}
 
   Serial.println("[OTA DIAG] TLS HANDSHAKE OK");
   tlsProbe.stop();
