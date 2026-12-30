@@ -3706,55 +3706,82 @@ void setup() {
 
   playBootAnimation();
 
+  
   // Always boot into NIMO's normal face/pages. Wi-Fi connects in the
   // background. If there are no saved credentials or Wi-Fi stays offline,
   // the setup hotspot is enabled and its details appear on the System page.
+
   loadLocationSettings();
   loadNimoWiFiSettings();
   bool hasSavedWiFi = loadWiFiCredentials();
 
+  // Wi-Fi diagnostic handler: register BEFORE any WiFi.begin() call.
+  WiFi.onEvent([](WiFiEvent_t event, WiFiEventInfo_t info) {
+    if (event == ARDUINO_EVENT_WIFI_STA_DISCONNECTED) {
+      Serial.printf(
+        "[WIFI DIAG] Disconnect reason: %d\n",
+        info.wifi_sta_disconnected.reason
+      );
+    }
+  });
+
   if (nimoWiFiMode == NIMO_WIFI_HOTSPOT) {
+
     // A local hotspot does not require saved upstream router credentials.
     startNimoAccessPoint(false);
     startWiFiDashboard();
+
     Serial.println("Booting NIMO in local hotspot mode...");
+
   } else if (nimoWiFiMode == NIMO_WIFI_REPEATER) {
+
     if (hasSavedWiFi) {
+
       startNimoAccessPoint(true);
       WiFi.setAutoReconnect(true);
 
-WiFi.onEvent([](WiFiEvent_t event, WiFiEventInfo_t info) {
-  if (event == ARDUINO_EVENT_WIFI_STA_DISCONNECTED) {
-    Serial.printf(
-      "[WIFI DIAG] Disconnect reason: %d\n",
-      info.wifi_sta_disconnected.reason
-    );
-  }
-});
+      WiFi.begin(
+        savedWiFiSSID.c_str(),
+        savedWiFiPassword.c_str()
+      );
 
-WiFi.begin(savedWiFiSSID.c_str(), savedWiFiPassword.c_str());
-wifiConnectPending = true;
-wifiConnectStartMs = millis();
+      wifiConnectPending = true;
+      wifiConnectStartMs = millis();
 
-Serial.println("Booting NIMO in Wi-Fi repeater mode...");
-    else {
-      Serial.println("Repeater mode needs upstream credentials; opening setup portal.");
+      Serial.println("Booting NIMO in Wi-Fi repeater mode...");
+
+    } else {
+
+      Serial.println(
+        "Repeater mode needs upstream credentials; opening setup portal."
+      );
+
       startSetupPortal();
     }
+
   } else if (hasSavedWiFi) {
+
     WiFi.mode(WIFI_STA);
     WiFi.setAutoReconnect(true);
-    WiFi.begin(savedWiFiSSID.c_str(), savedWiFiPassword.c_str());
+
+    WiFi.begin(
+      savedWiFiSSID.c_str(),
+      savedWiFiPassword.c_str()
+    );
+
     wifiConnectPending = true;
     wifiConnectStartMs = millis();
+
     Serial.print("Connecting to saved Wi-Fi in background: ");
     Serial.println(savedWiFiSSID);
+
   } else {
+
     startSetupPortal();
   }
 
   nimoOtaConfirmBoot();
-}
+
 
 // ==================================================
 // LOOP
