@@ -3722,11 +3722,22 @@ void setup() {
     if (hasSavedWiFi) {
       startNimoAccessPoint(true);
       WiFi.setAutoReconnect(true);
-      WiFi.begin(savedWiFiSSID.c_str(), savedWiFiPassword.c_str());
-      wifiConnectPending = true;
-      wifiConnectStartMs = millis();
-      Serial.println("Booting NIMO in Wi-Fi repeater mode...");
-    } else {
+
+WiFi.onEvent([](WiFiEvent_t event, WiFiEventInfo_t info) {
+  if (event == ARDUINO_EVENT_WIFI_STA_DISCONNECTED) {
+    Serial.printf(
+      "[WIFI DIAG] Disconnect reason: %d\n",
+      info.wifi_sta_disconnected.reason
+    );
+  }
+});
+
+WiFi.begin(savedWiFiSSID.c_str(), savedWiFiPassword.c_str());
+wifiConnectPending = true;
+wifiConnectStartMs = millis();
+
+Serial.println("Booting NIMO in Wi-Fi repeater mode...");
+    else {
       Serial.println("Repeater mode needs upstream credentials; opening setup portal.");
       startSetupPortal();
     }
